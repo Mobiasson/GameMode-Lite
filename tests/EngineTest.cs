@@ -9,11 +9,11 @@ static class T { [System.Runtime.InteropServices.DllImport("user32.dll")] static
     foreach(var f in Directory.GetFiles(data)) File.Delete(f);
     string argfile=Path.Combine(data,"args.out");
     Func<string,string,Process> run=(n,x)=>Process.Start(new ProcessStartInfo(Path.Combine(d,n+".exe"),x){UseShellExecute=false});
-    var c=new Config{DetectSteam=false,PollSeconds=1,ReopenDelay=4}; c.Games.Add("GmlFakeGame");
+    var c=new Config{DetectSteam=false,CloseRiot=true,CloseHelper=true,PollSeconds=1,ReopenDelay=4}; c.Games.Add("GmlFakeGame");
     c.Apps.Add(new AppRule{Name="GmlFakeApp",Force=true}); c.Apps.Add(new AppRule{Name="GmlFakeSoft",Force=false});
     c.Apps.Add(new AppRule{Name="GmlFakeNo",Force=true,Reopen=false}); c.Apps.Add(new AppRule{Name="explorer",Force=true});
     string ini=Path.Combine(data,"s.ini"); c.Save(ini); c=Config.Load(ini);
-    Ok("settings round trip",c.Apps.Count==4&&c.Apps[0].Force&&c.Apps[0].Reopen&&!c.Apps[1].Force&&!c.Apps[2].Reopen&&c.ReopenDelay==4&&!c.DetectSteam);
+    Ok("settings round trip",c.Apps.Count==4&&c.Apps[0].Force&&c.Apps[0].Reopen&&!c.Apps[1].Force&&!c.Apps[2].Reopen&&c.ReopenDelay==4&&!c.DetectSteam&&c.CloseRiot&&c.CloseHelper); c.CloseRiot=c.CloseHelper=false; // the real Riot Client and helper must never be touched by a test
     int ex=Count("explorer");
     run("GmlFakeApp","\""+argfile+"\" \"two words\""); run("GmlFakeSoft",""); run("GmlFakeNo","");
     var e=new Engine(data){Cfg=c}; e.Start(); Thread.Sleep(2500);

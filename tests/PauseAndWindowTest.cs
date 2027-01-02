@@ -19,6 +19,32 @@ static class T2 {
   static IntPtr desk;
   static IntPtr Win(int pid){ IntPtr r=IntPtr.Zero; EnumDesktopWindows(desk,(h,l)=>{int q; GetWindowThreadProcessId(h,out q); if(q==pid&&IsWindowVisible(h)&&Text(h)=="GameMode Lite") r=h; return true;},IntPtr.Zero); return r; }
   static Process Go(string exe,string dir){ var si=new SI{desk="GmlTestDesk"}; si.cb=Marshal.SizeOf(si); PI pi; if(!CreateProcess(null,new StringBuilder("\""+exe+"\" --dir \""+dir+"\""),IntPtr.Zero,IntPtr.Zero,false,0,IntPtr.Zero,dir,ref si,out pi)) throw new Exception("cp "+Marshal.GetLastWin32Error()); return Process.GetProcessById(pi.pid); }
+  // Dummy names replace every real Riot name, so the real Riot Client is never touched.
+  static void Riot(string d){ string data=Path.Combine(d,"data3"); Directory.CreateDirectory(data); foreach(var f in Directory.GetFiles(data)) File.Delete(f);
+    var all=new[]{"Gm3Tft","Gm3League","Gm3Client"}; foreach(var n in all) File.Copy(Path.Combine(d,"GmlFakeApp.exe"),Path.Combine(d,n+".exe"),true);
+    Func<string,Process> run=n=>Process.Start(new ProcessStartInfo(Path.Combine(d,n+".exe")){UseShellExecute=false});
+    var c=new Config{DetectSteam=false,PollSeconds=1,CloseRiot=true,AfterTftDelay=4,TftNames=new[]{"Gm3Tft"},OtherRiotGames=new[]{"Gm3League"},RiotClientNames=new[]{"Gm3Client"}};
+    var e=new Engine(data){Cfg=c}; try{ run("Gm3Client"); e.Start(); Thread.Sleep(6000); Ok("Riot Client left alone before TFT",Count("Gm3Client")==1);
+      var g=run("Gm3Tft"); Thread.Sleep(6000); Ok("Riot Client left alone during TFT",Count("Gm3Client")==1);
+      g.Kill(); Thread.Sleep(1500); g=run("Gm3Tft"); Thread.Sleep(6000); Ok("quick TFT restart keeps Riot Client",Count("Gm3Client")==1);
+      var l=run("Gm3League"); g.Kill(); Thread.Sleep(7000); Ok("other Riot game keeps Riot Client",Count("Gm3Client")==1&&!l.HasExited);
+      l.Kill(); Ok("Riot Client closed after TFT",Until(()=>Count("Gm3Client")==0,12));
+      run("Gm3Client"); Thread.Sleep(6000); Ok("reopened Riot Client is not closed again",Count("Gm3Client")==1);
+      c.CloseRiot=false; g=run("Gm3Tft"); Thread.Sleep(2500); g.Kill(); Thread.Sleep(7000); Ok("setting off closes nothing",Count("Gm3Client")==1);
+      c.CloseRiot=true; e.Paused=true; g=run("Gm3Tft"); Thread.Sleep(2500); g.Kill(); Thread.Sleep(7000); Ok("paused closes nothing",Count("Gm3Client")==1);
+    } finally{ e.Stop(); foreach(var n in all) foreach(var p in Process.GetProcessesByName(n)) p.Kill(); } }
+  // A dummy helper on its own port, started from its own terminal like the real one.
+  static void Helper(string d){ string data=Path.Combine(d,"data4"); Directory.CreateDirectory(data); foreach(var f in Directory.GetFiles(data)) File.Delete(f);
+    var all=new[]{"Gm4Tft","Gm4Helper"}; foreach(var n in all) File.Copy(Path.Combine(d,"GmlFakeApp.exe"),Path.Combine(d,n+".exe"),true);
+    Func<string,string,Process> term=(n,x)=>Process.Start(new ProcessStartInfo("cmd.exe","/d /c \"\""+Path.Combine(d,n+".exe")+"\" "+x+"\""){UseShellExecute=false,CreateNoWindow=true});
+    Func<Process> tft=()=>Process.Start(new ProcessStartInfo(Path.Combine(d,"Gm4Tft.exe")){UseShellExecute=false});
+    var c=new Config{DetectSteam=false,PollSeconds=1,CloseHelper=true,AfterTftDelay=4,TftNames=new[]{"Gm4Tft"},RiotClientNames=new string[0],HelperPrograms=new[]{"Gm4Helper"},HelperBrowsers=new string[0],HelperMark="gml-test-mark",HelperPort=18737};
+    var e=new Engine(data){Cfg=c}; Process mine=null,other=null; try{ mine=term("Gm4Helper","serve 18737 gml-test-mark"); other=term("Gm4Helper","serve 18738 something-else"); e.Start();
+      var g=tft(); Thread.Sleep(6000); Ok("helper left alone during TFT",Count("Gm4Helper")==2&&!mine.HasExited);
+      g.Kill(); Ok("helper and its terminal closed after TFT",mine.WaitForExit(14000)&&Count("Gm4Helper")==1); Ok("other terminal left open",!other.HasExited);
+      Ok("helper logged as closed",Until(()=>File.Exists(e.LogPath)&&File.ReadAllText(e.LogPath).Contains("TFT Item Helper: closed after TFT"),6));
+      c.CloseHelper=false; mine=term("Gm4Helper","serve 18737 gml-test-mark"); g=tft(); Thread.Sleep(2500); g.Kill(); Thread.Sleep(8000); Ok("helper setting off closes nothing",!mine.HasExited);
+    } finally{ e.Stop(); foreach(var n in all) foreach(var p in Process.GetProcessesByName(n)) p.Kill(); } }
   static void Main(string[] a){ string d=a[0];
     if(a[1]=="ui"){ desk=CreateDesktop("GmlTestDesk",IntPtr.Zero,IntPtr.Zero,0,0x1FF,IntPtr.Zero); string exe=Path.Combine(d,"GameModeLite.exe"),d1=Path.Combine(d,"u1"),d2=Path.Combine(d,"u2");
       foreach(var x in new[]{d1,d2}){ if(Directory.Exists(x)) Directory.Delete(x,true); Directory.CreateDirectory(x);} 
@@ -28,6 +54,7 @@ static class T2 {
       p=Go(exe,d2); try{ Thread.Sleep(2500); Ok("later runs start silently",Win(p.Id)==IntPtr.Zero&&!p.HasExited); var q=Go(exe,d2); Ok("second launch exits",q.WaitForExit(8000)); Ok("second launch opens Settings in first",Until(()=>Win(p.Id)!=IntPtr.Zero,10));
         IntPtr save=IntPtr.Zero; EnumChildWindows(Win(p.Id),(h,l)=>{ if(Text(h)=="Save") save=h; return true;},IntPtr.Zero); File.Delete(Path.Combine(d2,"settings.ini")); PostMessage(save,0xF5,IntPtr.Zero,IntPtr.Zero);
         Ok("Save button writes settings",Until(()=>File.Exists(Path.Combine(d2,"settings.ini"))&&Win(p.Id)==IntPtr.Zero,8)); Ok("saved list still empty",!File.ReadAllText(Path.Combine(d2,"settings.ini")).Contains("close=")); } finally{ p.Kill(); } CloseDesktop(desk); return; }
+    if(a[1]=="riot"){ Riot(d); return; } if(a[1]=="helper"){ Helper(d); return; }
     string data=Path.Combine(d,"data2"); Directory.CreateDirectory(data); foreach(var f in Directory.GetFiles(data)) File.Delete(f);
     foreach(var n in new[]{"Gm2App","Gm2Game"}) File.Copy(Path.Combine(d,"GmlFakeApp.exe"),Path.Combine(d,n+".exe"),true);
     Func<string,Process> run=n=>Process.Start(new ProcessStartInfo(Path.Combine(d,n+".exe")){UseShellExecute=false});

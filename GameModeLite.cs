@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -30,6 +31,17 @@ namespace GameModeLite
         public bool DetectSteam = true;
         public int PollSeconds = 3;
         public int ReopenDelay = 120; // TFT and LoL end their game process between matches
+
+        // Closing the Riot Client and TFT Item Helper once TFT is closed. Kept apart from the close list, where Riot stays blocked.
+        // TFT has its own client, which stays open between matches. Vanguard is never closed: that would need a restart.
+        public bool CloseRiot, CloseHelper;
+        public int AfterTftDelay = 30; // time for TFT to finish closing, or to be started again
+        public string[] TftNames = { "TFTClient", "TFTClient-Win64-Shipping" };
+        public string[] OtherRiotGames = { "LeagueClient", "LeagueClientUx", "League of Legends", "VALORANT", "VALORANT-Win64-Shipping", "LoR" };
+        public string[] RiotClientNames = { "RiotClientServices", "Riot Client", "RiotClientCrashHandler" };
+        public string[] HelperPrograms = { "python", "pythonw" }, HelperBrowsers = { "chrome", "msedge" };
+        public string HelperMark = @"\TFTItemHelper\tft_helper.py", HelperWindowMark = @"\TFTItemHelper\window-profile";
+        public int HelperPort = 8737;
 
         // Never offered and never closed, even if typed into the config file.
         static readonly HashSet<string> Blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -81,6 +93,8 @@ namespace GameModeLite
                     c.Apps.Add(new AppRule { Name = CleanName(p[0]), Reopen = p.Contains("reopen"), Force = p.Contains("force") });
                 }
                 else if (key == "detectsteam") c.DetectSteam = val == "1";
+                else if (key == "closeriot") c.CloseRiot = val == "1";
+                else if (key == "closetfthelper") c.CloseHelper = val == "1";
                 else if (key == "ignoresteam" && int.TryParse(val, out n)) c.IgnoreSteam.Add(n);
                 else if (key == "reopendelay" && int.TryParse(val, out n)) c.ReopenDelay = Math.Max(0, n);
                 else if (key == "pollseconds" && int.TryParse(val, out n)) c.PollSeconds = Math.Max(1, n);
@@ -94,6 +108,8 @@ namespace GameModeLite
             l.AddRange(Games.Select(g => "game=" + g));
             l.AddRange(Apps.Select(a => "close=" + a.Name + (a.Reopen ? "|reopen" : "") + (a.Force ? "|force" : "")));
             l.Add("detectsteam=" + (DetectSteam ? "1" : "0"));
+            l.Add("closeriot=" + (CloseRiot ? "1" : "0"));
+            l.Add("closetfthelper=" + (CloseHelper ? "1" : "0"));
             l.AddRange(IgnoreSteam.Select(i => "ignoresteam=" + i));
             l.Add("reopendelay=" + ReopenDelay);
             l.Add("pollseconds=" + PollSeconds);
@@ -193,6 +209,7 @@ namespace GameModeLite
         volatile bool stop, manualOn, reopenNow;
         bool active, suppressed;
         DateTime lastSeen;
+        readonly TftWatch riotTft = new TftWatch(), helperTft = new TftWatch();
 
         public Engine(string dir)
         {
@@ -237,6 +254,7 @@ namespace GameModeLite
             while (!stop)
             {
                 try { Tick(); } catch (Exception ex) { Log("Error: " + ex); }
+                try { TickTft(); } catch (Exception ex) { Log("Error: " + ex); }
                 wake.WaitOne(Cfg.PollSeconds * 1000);
             }
             if (pending.Count > 0) Restore();
@@ -292,6 +310,84 @@ namespace GameModeLite
                 if (left <= 0) Restore(); else Status = "Game ended, reopening in " + (int)left + " s";
             }
             else Status = Paused ? "Paused" : suppressed ? "Apps left open until this game ends" : "Watching for games";
+        }
+
+        // What to close after TFT. Games are only looked up by name.
+        void TickTft()
+        {
+            var c = Cfg;
+            if (Paused) { riotTft.Seen = helperTft.Seen = false; return; }
+            if (!c.CloseRiot && !c.CloseHelper) return;
+            var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Process.GetProcesses()) { running.Add(p.ProcessName); p.Dispose(); }
+            bool tft = c.TftNames.Any(running.Contains);
+            if (riotTft.Ended(c.CloseRiot, tft, c.OtherRiotGames.Any(running.Contains), c.AfterTftDelay)) CloseRiotClient(c);
+            // Saving a match can take a while, so this must not hold up the rest.
+            if (helperTft.Ended(c.CloseHelper, tft, false, c.AfterTftDelay))
+                new Thread(() => { try { CloseTftHelper(c); } catch (Exception ex) { Log("TFT Item Helper: " + ex.Message); } }) { IsBackground = true }.Start();
+        }
+
+        // Says once that TFT has been closed for long enough.
+        class TftWatch
+        {
+            public bool Seen;
+            DateTime last;
+            public bool Ended(bool on, bool tft, bool wait, int delay)
+            {
+                if (!on) Seen = false;
+                else if (tft) Seen = true;
+                if (!Seen) return false;
+                if (tft || wait) { last = DateTime.UtcNow; return false; }
+                if ((DateTime.UtcNow - last).TotalSeconds < delay) return false;
+                Seen = false;
+                return true;
+            }
+        }
+
+        // The helper is asked to stop and never ended by force, so it can save a match recording.
+        // Its terminal closes by itself when the helper stops. Other terminals are not touched.
+        void CloseTftHelper(Config c)
+        {
+            Func<List<Info>> helpers = () => c.HelperPrograms.SelectMany(Query).Where(i => Has(i.Cmd, c.HelperMark)).ToList();
+            bool found = helpers().Count > 0;
+            if (found)
+                try
+                {
+                    var r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + c.HelperPort + "/api/act");
+                    r.Method = "POST"; r.ContentType = "application/json"; r.Timeout = 5000; r.Proxy = null;
+                    var body = Encoding.ASCII.GetBytes("{\"do\": \"quit\"}");
+                    using (var s = r.GetRequestStream()) s.Write(body, 0, body.Length);
+                    r.GetResponse().Close();
+                }
+                catch (WebException) { } // closing its window below also stops it
+            foreach (var i in c.HelperBrowsers.SelectMany(Query).Where(i => Has(i.Cmd, c.HelperWindowMark)))
+                try { using (var p = Process.GetProcessById(i.Pid)) p.CloseMainWindow(); }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+            if (!found) return;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 60000 && helpers().Count > 0) Thread.Sleep(1000);
+            Log("TFT Item Helper: " + (helpers().Count == 0 ? "closed after TFT" : "still open"));
+        }
+
+        static bool Has(string s, string part) { return s != null && s.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        void CloseRiotClient(Config c)
+        {
+            var procs = c.RiotClientNames.SelectMany(n => Process.GetProcessesByName(n)).Where(p => p.SessionId == session).ToList();
+            if (procs.Count == 0) return;
+            bool asked = false;
+            foreach (var p in procs) try { asked |= p.CloseMainWindow(); } catch (InvalidOperationException) { }
+            if (asked) WaitGone(procs, 4000);
+            // It stays in the background without a window, so asking is not enough.
+            foreach (var p in procs)
+                try { if (!p.HasExited) p.Kill(); }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { } // reported below if it is still open
+            WaitGone(procs, 3000);
+            bool gone = procs.All(Exited);
+            foreach (var p in procs) p.Dispose();
+            Log("Riot Client: " + (gone ? "closed after TFT" : "could not be fully closed"));
         }
 
         void SavePending()
@@ -446,6 +542,8 @@ namespace GameModeLite
         readonly DataGridView grid = new DataGridView();
         readonly TextBox games = new TextBox();
         readonly CheckBox steam = new CheckBox();
+        readonly CheckBox riot = new CheckBox();
+        readonly CheckBox helper = new CheckBox();
         readonly NumericUpDown delay = new NumericUpDown();
         readonly Config old;
 
@@ -468,6 +566,8 @@ namespace GameModeLite
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.Absolute, 105));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -502,6 +602,11 @@ namespace GameModeLite
             opts.Controls.Add(new Label { Text = "Seconds to wait before reopening:", AutoSize = true, Margin = new Padding(3, 7, 3, 3) });
             opts.Controls.Add(delay);
             t.Controls.Add(opts);
+
+            riot.Text = "Close the Riot Client when TFT closes (Vanguard is left alone)"; riot.AutoSize = true; riot.Checked = c.CloseRiot;
+            t.Controls.Add(riot);
+            helper.Text = "Close TFT Item Helper and its terminal when TFT closes"; helper.AutoSize = true; helper.Checked = c.CloseHelper;
+            t.Controls.Add(helper);
 
             var btns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -556,7 +661,7 @@ namespace GameModeLite
         public Config Build()
         {
             grid.EndEdit();
-            var c = new Config { PollSeconds = old.PollSeconds, IgnoreSteam = old.IgnoreSteam, DetectSteam = steam.Checked, ReopenDelay = (int)delay.Value };
+            var c = new Config { PollSeconds = old.PollSeconds, IgnoreSteam = old.IgnoreSteam, DetectSteam = steam.Checked, CloseRiot = riot.Checked, CloseHelper = helper.Checked, ReopenDelay = (int)delay.Value };
             c.Games.AddRange(games.Lines.Select(Config.CleanName).Where(x => x != "").Distinct(StringComparer.OrdinalIgnoreCase));
             foreach (DataGridViewRow r in grid.Rows)
                 if ((bool)r.Cells[0].Value)

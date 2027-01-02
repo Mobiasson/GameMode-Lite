@@ -36,6 +36,7 @@ namespace GameModeLite
         // TFT has its own client, which stays open between matches. Vanguard is never closed: that would need a restart.
         public bool CloseRiot, CloseHelper;
         public int AfterTftDelay = 30; // time for TFT to finish closing, or to be started again
+        public int HelperDelay = 10; // shorter, or the user has closed it by hand before this does
         public string[] TftNames = { "TFTClient", "TFTClient-Win64-Shipping" };
         public string[] OtherRiotGames = { "LeagueClient", "LeagueClientUx", "League of Legends", "VALORANT", "VALORANT-Win64-Shipping", "LoR" };
         public string[] RiotClientNames = { "RiotClientServices", "Riot Client", "RiotClientCrashHandler" };
@@ -208,6 +209,8 @@ namespace GameModeLite
         Thread thread;
         volatile bool stop, manualOn, reopenNow;
         bool active, suppressed;
+        bool gameGone = true; // no game was running at the last look
+        string lastGame;
         DateTime lastSeen;
         readonly TftWatch riotTft = new TftWatch(), helperTft = new TftWatch();
 
@@ -301,7 +304,10 @@ namespace GameModeLite
             if (game != null && !suppressed && (active || manualOn || !Paused))
             {
                 lastSeen = DateTime.UtcNow;
-                if (!active) CloseAll(game);
+                // Another game soon after the first counts as a new start, or apps opened in between would stay open.
+                // The same game coming back is only the next match.
+                if (!active || (gameGone && game != lastGame)) CloseAll(game);
+                lastGame = game;
                 Status = "Active: " + game;
             }
             else if (active)
@@ -310,6 +316,7 @@ namespace GameModeLite
                 if (left <= 0) Restore(); else Status = "Game ended, reopening in " + (int)left + " s";
             }
             else Status = Paused ? "Paused" : suppressed ? "Apps left open until this game ends" : "Watching for games";
+            gameGone = game == null;
         }
 
         // What to close after TFT. Games are only looked up by name.
@@ -323,7 +330,7 @@ namespace GameModeLite
             bool tft = c.TftNames.Any(running.Contains);
             if (riotTft.Ended(c.CloseRiot, tft, c.OtherRiotGames.Any(running.Contains), c.AfterTftDelay)) CloseRiotClient(c);
             // Saving a match can take a while, so this must not hold up the rest.
-            if (helperTft.Ended(c.CloseHelper, tft, false, c.AfterTftDelay))
+            if (helperTft.Ended(c.CloseHelper, tft, false, c.HelperDelay))
                 new Thread(() => { try { CloseTftHelper(c); } catch (Exception ex) { Log("TFT Item Helper: " + ex.Message); } }) { IsBackground = true }.Start();
         }
 
@@ -364,7 +371,7 @@ namespace GameModeLite
                 try { using (var p = Process.GetProcessById(i.Pid)) p.CloseMainWindow(); }
                 catch (ArgumentException) { }
                 catch (InvalidOperationException) { }
-            if (!found) return;
+            if (!found) { Log("TFT Item Helper: was not open"); return; }
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 60000 && helpers().Count > 0) Thread.Sleep(1000);
             Log("TFT Item Helper: " + (helpers().Count == 0 ? "closed after TFT" : "still open"));

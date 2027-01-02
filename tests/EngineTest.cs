@@ -30,6 +30,11 @@ static class T { [System.Runtime.InteropServices.DllImport("user32.dll")] static
     Ok("arguments preserved",File.Exists(argfile)&&File.ReadAllText(argfile)==argfile+"|two words"); Ok("no-reopen stays closed",Count("GmlFakeNo")==0);
     e.CloseNow(); Ok("manual close",Until(()=>Count("GmlFakeApp")==0,10)); e.ReopenNow(); Ok("manual reopen",Until(()=>Count("GmlFakeApp")==1,10));
     g=run("GmlFakeGame",""); Until(()=>Count("GmlFakeApp")==0,10); Thread.Sleep(1000);
+    // Another game before the apps have been reopened: what was opened in between is closed again.
+    c.Games.Add("GmlFakeNo"); g.Kill(); Thread.Sleep(1800); run("GmlFakeApp",""); Thread.Sleep(300); var g2=run("GmlFakeNo","");
+    Ok("closed again when another game starts",Until(()=>Count("GmlFakeApp")==0,10)); g2.Kill(); g2.WaitForExit(); g=run("GmlFakeNo","");
+    Thread.Sleep(2500); run("GmlFakeApp",""); Thread.Sleep(2500); Ok("app opened by hand during a game left alone",Count("GmlFakeApp")==1);
+    foreach(var p in Process.GetProcessesByName("GmlFakeApp")) {p.Kill();p.WaitForExit();}
     e.Stop(); Ok("exit restores apps",Until(()=>Count("GmlFakeApp")==1,5)); g.Kill();
     // crash recovery: pending file left behind
     foreach(var p in Process.GetProcessesByName("GmlFakeApp")) {p.Kill();p.WaitForExit();}

@@ -38,11 +38,12 @@ static class T2 {
     var all=new[]{"Gm4Tft","Gm4Helper"}; foreach(var n in all) File.Copy(Path.Combine(d,"GmlFakeApp.exe"),Path.Combine(d,n+".exe"),true);
     Func<string,string,Process> term=(n,x)=>Process.Start(new ProcessStartInfo("cmd.exe","/d /c \"\""+Path.Combine(d,n+".exe")+"\" "+x+"\""){UseShellExecute=false,CreateNoWindow=true});
     Func<Process> tft=()=>Process.Start(new ProcessStartInfo(Path.Combine(d,"Gm4Tft.exe")){UseShellExecute=false});
-    var c=new Config{DetectSteam=false,PollSeconds=1,CloseHelper=true,AfterTftDelay=4,TftNames=new[]{"Gm4Tft"},RiotClientNames=new string[0],HelperPrograms=new[]{"Gm4Helper"},HelperBrowsers=new string[0],HelperMark="gml-test-mark",HelperPort=18737};
+    var c=new Config{DetectSteam=false,PollSeconds=1,CloseHelper=true,HelperDelay=4,TftNames=new[]{"Gm4Tft"},RiotClientNames=new string[0],HelperPrograms=new[]{"Gm4Helper"},HelperBrowsers=new string[0],HelperMark="gml-test-mark",HelperPort=18737};
     var e=new Engine(data){Cfg=c}; Process mine=null,other=null; try{ mine=term("Gm4Helper","serve 18737 gml-test-mark"); other=term("Gm4Helper","serve 18738 something-else"); e.Start();
       var g=tft(); Thread.Sleep(6000); Ok("helper left alone during TFT",Count("Gm4Helper")==2&&!mine.HasExited);
       g.Kill(); Ok("helper and its terminal closed after TFT",mine.WaitForExit(14000)&&Count("Gm4Helper")==1); Ok("other terminal left open",!other.HasExited);
       Ok("helper logged as closed",Until(()=>File.Exists(e.LogPath)&&File.ReadAllText(e.LogPath).Contains("TFT Item Helper: closed after TFT"),6));
+      g=tft(); Thread.Sleep(2500); g.Kill(); Ok("already closed helper is logged",Until(()=>File.ReadAllText(e.LogPath).Contains("TFT Item Helper: was not open"),10));
       c.CloseHelper=false; mine=term("Gm4Helper","serve 18737 gml-test-mark"); g=tft(); Thread.Sleep(2500); g.Kill(); Thread.Sleep(8000); Ok("helper setting off closes nothing",!mine.HasExited);
     } finally{ e.Stop(); foreach(var n in all) foreach(var p in Process.GetProcessesByName(n)) p.Kill(); } }
   static void Main(string[] a){ string d=a[0];

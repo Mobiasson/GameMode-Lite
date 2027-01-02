@@ -14,7 +14,7 @@ To free up memory and processor time for the game, without having to close and r
 - Closes only the apps on your own list
 - Opens them again about 2 minutes after the game ends
 - Can close the Riot Client about 30 seconds after you close TFT (off by default). It waits if another Riot game is open, and leaves Vanguard alone
-- Can also close [TFT Item Helper](https://github.com/Mobiasson/TFT-helper) and its terminal after TFT (off by default)
+- Can also close [TFT Item Helper](https://github.com/Mobiasson/TFT-helper) and its terminal about 10 seconds after you close TFT (off by default)
 - Never closes Windows, security, anti-cheat, Steam or driver programs
 - Leaves the games themselves alone
 
